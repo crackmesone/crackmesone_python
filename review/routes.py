@@ -21,6 +21,7 @@ import random
 import re
 import shutil
 import string
+import tempfile
 import threading
 
 import bcrypt
@@ -418,12 +419,22 @@ def notify_solution_approved(crackme_name, crackme_uuid, solution_uuid, author):
 # Archive Helpers
 # =============================================================================
 
+def _safe_archive_filename(filename, fallback="unnamed"):
+    """Return a filesystem-safe archive member name.
+
+    Uses werkzeug.secure_filename and falls back when the result is empty
+    (for example after sanitizing '.', '..', or names with only unsafe
+    characters).
+    """
+    return secure_filename(filename or "") or fallback
+
+
 def create_password_protected_zip(source_path, dest_path_without_ext, filename_in_archive):
     """
     Create a password-protected zip archive.
 
-    Moves the source file to a temp location with the desired archive name,
-    creates the zip, then cleans up.
+    Stages the source file in a unique temporary directory under the desired
+    archive name, creates the zip, then always removes the staging directory.
 
     Args:
         source_path: Path to the file to archive
@@ -434,16 +445,21 @@ def create_password_protected_zip(source_path, dest_path_without_ext, filename_i
         Tuple of (success: bool, error_message: str or None)
     """
     dest_path = dest_path_without_ext + '.zip'
-    temp_path = os.path.join(CRACKMESONE_DIR, filename_in_archive)
+    archive_name = _safe_archive_filename(filename_in_archive)
+    staging_root = os.path.join(CRACKMESONE_DIR, 'tmp')
+    staging_dir = None
+    temp_path = None
 
     try:
+        os.makedirs(staging_root, exist_ok=True)
+        staging_dir = tempfile.mkdtemp(prefix='zipstage_', dir=staging_root)
+        temp_path = os.path.join(staging_dir, archive_name)
         shutil.move(source_path, temp_path)
         compress_file(temp_path, dest_path, password=ARCHIVE_PASSWORD, encryption=EncryptionMethod.ZIPCRYPTO, suppress_warning=True)
-        os.remove(temp_path)
         return True, None
 
     except Exception as e:
-        if os.path.exists(temp_path):
+        if temp_path and os.path.exists(temp_path):
             try:
                 shutil.move(temp_path, source_path)
             except Exception:
@@ -454,6 +470,9 @@ def create_password_protected_zip(source_path, dest_path_without_ext, filename_i
             except Exception:
                 pass
         return False, f"Error creating zip: {str(e)}"
+    finally:
+        if staging_dir:
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 # =============================================================================
@@ -2468,25 +2487,40 @@ def _replace_crackme_file(crackme_obj, request):
     if not file_data:
         return False, None
 
-    temp_path = os.path.join(
-        CRACKMESONE_DIR, 'tmp',
-        f"replace_{crackme_obj['hexid']}_{file.filename}"
+    safe_filename = _safe_archive_filename(file.filename)
+    tmp_dir = os.path.join(CRACKMESONE_DIR, 'tmp')
+    os.makedirs(tmp_dir, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(
+        prefix=f"replace_{crackme_obj['hexid']}_",
+        suffix=f"_{safe_filename}",
+        dir=tmp_dir,
     )
-    os.makedirs(os.path.dirname(temp_path), exist_ok=True)
-    with open(temp_path, 'wb') as f:
-        f.write(file_data)
+    try:
+        with os.fdopen(fd, 'wb') as staged:
+            staged.write(file_data)
+    except Exception:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        raise
 
     dest_path = os.path.join(get_static_dir('crackme'), crackme_obj['hexid'])
     old_zip = dest_path + ".zip"
     if os.path.exists(old_zip):
         os.remove(old_zip)
 
-    success, zip_error = create_password_protected_zip(
-        temp_path, dest_path, file.filename
-    )
-    if not success:
-        return False, f"Failed to replace file: {zip_error}"
-    return True, None
+    try:
+        success, zip_error = create_password_protected_zip(
+            temp_path, dest_path, safe_filename
+        )
+        if not success:
+            return False, f"Failed to replace file: {zip_error}"
+        return True, None
+    finally:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 
 @reviewer_bp.route('/delcomment', methods=['GET', 'POST'])
