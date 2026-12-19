@@ -258,6 +258,8 @@ def test_replace_crackme_file_cleans_up_temp_on_zip_failure(
     root_file.write_text('ORIGINAL ROOT FILE\n')
     static_dir = isolated_root / 'static-crackme'
     static_dir.mkdir()
+    old_zip = static_dir / 'ghi789.zip'
+    old_zip.write_bytes(b'original archive')
     monkeypatch.setattr(routes, 'get_static_dir', lambda _kind: str(static_dir))
     monkeypatch.setattr(
         routes, 'create_password_protected_zip',
@@ -272,4 +274,30 @@ def test_replace_crackme_file_cleans_up_temp_on_zip_failure(
     assert replaced is False
     assert error == 'Failed to replace file: zip failed'
     assert root_file.read_text() == 'ORIGINAL ROOT FILE\n'
+    assert old_zip.read_bytes() == b'original archive'
+    assert sorted(p.name for p in static_dir.iterdir()) == ['ghi789.zip']
+    assert _replace_temps(str(isolated_root)) == []
+
+
+def test_replace_crackme_file_keeps_old_archive_when_publish_fails(
+        isolated_root, monkeypatch):
+    from review import routes
+
+    static_dir = isolated_root / 'static-crackme'
+    static_dir.mkdir()
+    old_zip = static_dir / 'publish123.zip'
+    old_zip.write_bytes(b'original archive')
+    monkeypatch.setattr(routes, 'get_static_dir', lambda _kind: str(static_dir))
+
+    def fail_replace(*_args):
+        raise OSError('publish failed')
+
+    monkeypatch.setattr(routes.os, 'replace', fail_replace)
+    with pytest.raises(OSError, match='publish failed'):
+        routes._replace_crackme_file(
+            {'hexid': 'publish123'}, _replace_request('safe.bin')
+        )
+
+    assert old_zip.read_bytes() == b'original archive'
+    assert sorted(p.name for p in static_dir.iterdir()) == ['publish123.zip']
     assert _replace_temps(str(isolated_root)) == []

@@ -2503,18 +2503,26 @@ def _replace_crackme_file(crackme_obj, request):
             os.remove(temp_path)
         raise
 
-    dest_path = os.path.join(get_static_dir('crackme'), crackme_obj['hexid'])
-    old_zip = dest_path + ".zip"
-    if os.path.exists(old_zip):
-        os.remove(old_zip)
-
     try:
-        success, zip_error = create_password_protected_zip(
-            temp_path, dest_path, safe_filename
+        dest_path = os.path.join(get_static_dir('crackme'), crackme_obj['hexid'])
+        fd, new_zip = tempfile.mkstemp(
+            prefix=f"replace_{crackme_obj['hexid']}_",
+            suffix=".zip",
+            dir=os.path.dirname(dest_path),
         )
-        if not success:
-            return False, f"Failed to replace file: {zip_error}"
-        return True, None
+        os.close(fd)
+        os.remove(new_zip)
+        try:
+            success, zip_error = create_password_protected_zip(
+                temp_path, new_zip[:-4], safe_filename
+            )
+            if not success:
+                return False, f"Failed to replace file: {zip_error}"
+            os.replace(new_zip, dest_path + ".zip")
+            return True, None
+        finally:
+            if os.path.exists(new_zip):
+                os.remove(new_zip)
     finally:
         if os.path.exists(temp_path):
             try:
